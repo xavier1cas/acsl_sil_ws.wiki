@@ -15,7 +15,7 @@
   - [Tuning Controller Gains](SIL_USAGE_GUIDE#2-tuning-controller-gains)
   - [Inspecting Results](SIL_USAGE_GUIDE#3-inspecting-results)
   - [Genetic Algorithm Tuner](SIL_USAGE_GUIDE#4-the-ga-tuner---pure-python-by-default-real-sil-on-request)
-- Hardware in the Loop (HIL) *(coming soon)*
+<!-- - Hardware in the Loop (HIL) *(coming soon)* -->
 
 ## 📖 Reference
 - [SIL Infrastructure](SIL)
