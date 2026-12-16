@@ -25,9 +25,14 @@
 
 The [UAV_Sim_PyChrono](https://github.com/andrealaffly/UAV_Sim_PyChrono) simulator and the [ACSL-flightstack](https://github.com/andrealaffly/ACSL-flightstack) share the same goal: **bridging the gap between control theory and its application to UAV control systems**. Until now, however, control laws were implemented twice: once in Python for the simulator and once in C++ for the companion computer.
 
-This workspace closes that loop. In **Software-In-the-Loop (SIL)** mode, the *exact same C++ code* that flies our drones computes the control inputs for a UAV simulated in the high-fidelity physics engine [PyChrono](https://github.com/projectchrono). No PX4, no Pixhawk, and no motion capture system are required.
+This workspace closes that loop:
 
-> ✨ **Why it matters:** what you tune in simulation is what you fly. Bugs in the C++ flight stack, timing issues, and gain mismatches surface on your laptop instead of in the flight arena.
+- In **Software-In-the-Loop (SIL)** mode, the *exact same C++ code* that flies our drones runs in a Docker container on your PC and computes the control inputs for a UAV simulated in the high-fidelity physics engine [PyChrono](https://github.com/projectchrono).
+- In **Hardware-In-the-Loop (HIL)** mode, that C++ code runs on the **companion computer itself** (ODroid), and the simulator on your PC talks to it over the network.
+
+No PX4, no Pixhawk, and no motion capture system are required in either mode.
+
+> ✨ **Why it matters:** what you tune in simulation is what you fly. Bugs in the C++ flight stack, timing issues, gain mismatches, and companion-computer performance problems surface on your desk instead of in the flight arena.
 
 ---
 
@@ -39,11 +44,15 @@ The principal investigator of ACSL (Advanced Control Systems Lab) at Virginia Te
 
 # ⭐🧩 Key features
 
-> **One-command stack.** `docker compose up` builds and starts two containers, the C++ flight stack (ROS2 Jazzy) and the PyChrono simulator (Python 3.12), on any Windows machine with WSL2 and Docker Desktop.
+> **One clone, everything included.** The flight stack and the simulator are git submodules that track the `main` branch of their upstream repositories. All SIL/HIL support already lives there, so there is nothing to patch by hand.
 
-> **Deterministic, lock-step simulation.** The simulator owns the clock: at every control tick it calls the ROS2 service `/sil/compute_control`, waits for the flight stack's answer, applies the per-motor thrusts, and advances the physics. No timing drift.
+> **One-command SIL stack.** `docker compose up` builds and starts two containers, the C++ flight stack (ROS 2 Jazzy) and the PyChrono simulator (Python 3.12), on a Windows machine with WSL2 and the native Docker Engine.
 
-> **The full controller library of the flight stack**, selected from a single line in `docker-compose.yml`:
+> **HIL on the real companion computer.** The same flight stack builds natively on the ODroid (Ubuntu 20.04, ROS 2 Galactic) and serves the simulator over the network.
+
+> **Deterministic, lock-step simulation.** The simulator owns the clock: at every control tick it calls the ROS 2 service `/sil/compute_control`, waits for the flight stack's answer, applies the per-motor thrusts, and advances the physics. No timing drift.
+
+> **The full controller library of the flight stack**, selected from a single line in `docker-compose.yml` (SIL) or a single build flag (HIL):
 
 * Proportional-integral-derivative control (`PID`)
 * Robust model reference adaptive control (`MRAC`)
@@ -53,9 +62,7 @@ The principal investigator of ACSL (Advanced Control Systems Lab) at Virginia Te
 
 > **Gain tuning with genetic algorithms**, either in pure Python or against the real SIL flight stack (`docker compose run --rm ga_tuner`).
 
-> **Post-processing tools** to plot flight stack logs, compare simulator and flight stack data side by side, and overlay several controllers on the same plots.
-
-> 🛠️ **Hardware-In-the-Loop (HIL)**, running the flight stack on the companion computer against the simulator, is under development. Stay tuned!
+> **Post-processing and timing tools** to plot flight stack logs, compare simulator and flight stack data side by side, overlay several controllers, and run batch MIL/SIL/HIL timing studies.
 
 ---
 
@@ -63,16 +70,16 @@ The principal investigator of ACSL (Advanced Control Systems Lab) at Virginia Te
 
 ```
 ┌───────────────────────────────────┐        ┌───────────────────────────────────┐
-│   Container: simulator            │        │   Container: flightstack          │
-│   (PyChrono, Python 3.12, rclpy)  │        │   (C++, ROS2 Jazzy)               │
-│                                   │        │                                   │
-│  1. Advance physics one step      │        │  advertises /sil/compute_control  │
-│  2. Read UAV state                │──────▶ │  on each call:                    │
+│   Simulator (Docker, on the PC)   │        │   Flight stack                    │
+│   (PyChrono, Python 3.12, rclpy)  │        │   SIL: Docker on the PC (Jazzy)   │
+│                                   │        │   HIL: ODroid, native (Galactic)  │
+│  1. Advance physics one step      │        │                                   │
+│  2. Read UAV state                │──────▶ │  advertises /sil/compute_control  │
 │  3. Call /sil/compute_control     │        │   - populateVehicleState(req)     │
 │  4. Apply per-motor thrusts [N] ◀─│        │   - runFlightstackController()    │
 │  5. Repeat                        │        │   - remap to X8 motor order       │
 └───────────────────────────────────┘        └───────────────────────────────────┘
-        ROS2 service call (lock-step, simulator owns the clock, network_mode: host)
+              ROS 2 service call (lock-step, the simulator owns the clock)
 ```
 
 For the full picture, see the [Architecture Overview](ACSL_SIL_Flightstack_Guide#architecture-overview) of the setup guide.
@@ -81,15 +88,23 @@ For the full picture, see the [Architecture Overview](ACSL_SIL_Flightstack_Guide
 
 # 🚀 Getting Started
 
-1. Prepare your machine and build the stack by following the [SIL Setup Guide](ACSL_SIL_Flightstack_Guide).
-2. Run simulations, switch trajectories and controllers, and tune gains with the [SIL Usage Guide](SIL_USAGE_GUIDE).
-3. Look up what each Dockerfile, script, and configuration file does in the [SIL Infrastructure Reference](SIL).
+1. Prepare your PC (WSL2 + native Docker Engine) and run SIL with the [SIL Setup Guide](ACSL_SIL_Flightstack_Guide).
+2. Build the flight stack on the ODroid and fly HIL with the [HIL Setup Guide](HIL_Setup_Guide).
+3. Run simulations, switch trajectories and controllers, and tune gains with the [Usage Guide](SIL_USAGE_GUIDE).
+4. Look up what each Dockerfile, script, and configuration file does in the [Infrastructure Reference](SIL).
 
 ```bash
 git clone --recurse-submodules https://github.com/xavier1cas/acsl_sil_ws.git
 cd acsl_sil_ws
 docker compose build   # first time only
 docker compose up
+```
+The simulator container exits when the simulation duration ends. To stop
+everything:
+
+```bash
+# Ctrl+C in the terminal running "docker compose up" (press twice to force)
+docker compose down
 ```
 
 ---
@@ -101,7 +116,7 @@ This workspace builds on two projects, each with its own wiki:
 - 🚁 [UAV_Sim_PyChrono](https://github.com/andrealaffly/UAV_Sim_PyChrono) ([wiki](https://github.com/andrealaffly/UAV_Sim_PyChrono/wiki)): the PyChrono-based high-fidelity simulator for UAVs.
 - 🛫 [ACSL-flightstack](https://github.com/andrealaffly/ACSL-flightstack) ([wiki](https://github.com/andrealaffly/ACSL-flightstack/wiki)): the PX4-compatible offboard flight stack for multi-rotor UAVs.
 
-Both are included as git submodules (branch `sil`) under `src/simulator` and `src/flightstack`.
+Both are included as git submodules (tracking branch `main`) under `src/simulator` and `src/flightstack`.
 
 ---
 

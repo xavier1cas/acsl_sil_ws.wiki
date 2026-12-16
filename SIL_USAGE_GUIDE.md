@@ -1,45 +1,53 @@
-# SIL Usage Guide - Running Simulations, Selecting Trajectories, Tuning Gains
+# Usage Guide - Running Simulations, Selecting Trajectories, Tuning Gains
 
-_Author: Giorgio A. Orlando - 2026-07-24_
+This is the day-to-day operator's manual for the already-built stack: what to
+edit to run a different scenario, where to look at results, and how to
+automate gain tuning and timing studies.
 
-This document is the day-to-day operator's manual for the already-built SIL
-stack: what to edit to run a different scenario, where to look at results,
-and how (and whether) to automate gain tuning.
+- For the one-time setup, see the [SIL Setup Guide](ACSL_SIL_Flightstack_Guide)
+  and the [HIL Setup Guide](HIL_Setup_Guide).
+- For what each file of the infrastructure does, see the
+  [Infrastructure Reference](SIL).
 
-- For the one-time setup that produces this stack, see
-  [SIL Setup Guide](ACSL_SIL_Flightstack_Guide).
-- For what each file in the SIL plumbing is/does, see [SIL Infrastructure](SIL).
-
-Everything below assumes you're in `~/projects/acsl_sil_ws` with the stack
-already built (`docker compose build` has been run at least once).
+Everything below assumes you are in `~/projects/acsl_sil_ws` on the PC with the
+stack already built (`docker compose build` has been run at least once).
 
 ## 1. Running a single simulation
+
+**SIL** (both containers on the PC):
 
 ```bash
 docker compose up
 ```
 
-Three independent knobs control what that run does. All three are read
-fresh on every `docker compose up` - none require an image rebuild
-(`flightstack`'s `CMD` recompiles from the bind-mounted source, and
-`config.json`/gain files are read at runtime).
+**HIL** (flight stack already running on the ODroid, see the
+[HIL Setup Guide](HIL_Setup_Guide#4-run-a-hil-flight)):
 
-### 1.1 Controller - `docker-compose.yml`
+```bash
+docker compose -f docker-compose.yml -f docker-compose.hil.yml \
+  up --no-deps --abort-on-container-exit --exit-code-from simulator simulator
+```
+
+Three knobs control what a run does. All are read fresh on every run, and none
+requires an image rebuild.
+
+### 1.1 Controller
+
+| Mode | Where | How |
+|---|---|---|
+| SIL | `x-controller-type` anchor at the top of `docker-compose.yml` | Edit, then `docker compose up` (the flight stack recompiles the affected files) |
+| HIL | Fixed when the flight stack is built on the ODroid | Rebuild on the ODroid with `-DSELECTED_CONTROLLER=<name>` **and** set the same name in the anchor |
 
 ```yaml
 x-controller-type: &controller_type "TwoLayerMRAC"
 ```
 
-One anchor at the top of `docker-compose.yml`, consumed by both services
-(`CONTROLLER_TYPE` env var), so `flightstack` and `simulator` can never
-disagree on which controller is active. Valid values: `PID`, `MRAC`,
-`TwoLayerMRAC`, `FunnelTwoLayerMRAC`, `HybridTwoLayerMRAC` (anything else
-fails the CMake configure step inside the container). Changing this forces a
-recompile of the affected translation units on the next `docker compose up`
-(see Part 8 of the setup guide) - expect the healthcheck to take longer than
-a params-only change.
+Valid values: `PID`, `MRAC`, `TwoLayerMRAC`, `FunnelTwoLayerMRAC`,
+`HybridTwoLayerMRAC`. Anything else fails the CMake configure step. Check the
+start of each run: the flight stack prints `SELECTED CONTROLLER: <name>` and the
+simulator prints `Loading Gains from file: .../<name>.yaml`.
 
-### 1.2 Trajectory (and mission timing) - `src/flightstack/params/config/config.json`
+### 1.2 Trajectory and mission timing - `src/flightstack/params/config/config.json`
 
 ```json
 {
@@ -51,29 +59,28 @@ a params-only change.
 }
 ```
 
-`user_defined_trajectory_file` must name a file that exists under
-`src/flightstack/params/user_defined_trajectory/` (`stadium.json`,
-`rollercoaster_trajectory1p2.json`, `bean_trajectory0p3.json`,
-`takeoff_1meter.json`, `landing_1meter.json`, ...). This file is the single
-source of truth: `docker-compose.yml` bind-mounts it read-only into the
-`simulator` container too, so the simulator always renders/tracks the same
-trajectory the flightstack controller is targeting - you never set the
-trajectory in two places.
+`user_defined_trajectory_file` must name a file under
+`src/flightstack/params/user_defined_trajectory/`. This file is the single
+source of truth: `docker-compose.yml` mounts it read-only into the simulator,
+so the simulator always tracks the same trajectory as the flight stack.
 
-`motor_failure_efficiencies` is an 8x1 array (one row per motor, X8 has 8
-motors) of thrust-efficiency multipliers; combine with `--apply_motor_failure
-true` on the simulator command (below) to inject an actual failure during
-the run.
+In **HIL**, the ODroid reads its **own** copy at
+`~/acsl_sil_ws/src/flightstack/params/config/config.json`. Keep both copies
+identical, then restart the flight stack on the ODroid.
 
-### 1.3 Simulation-run parameters - `docker-compose.yml`, `simulator` service `command:`
+`motor_failure_efficiencies` is an 8x1 array of thrust-efficiency multipliers,
+one per motor. Combine it with `--apply_motor_failure true` (below) to inject a
+failure.
+
+### 1.3 Run parameters - `simulator` service `command:` in `docker-compose.yml`
 
 ```yaml
 command: >
   python /ros2_ws/src/simulator/main.py
     --uav X8
-    --simulation_duration 45.0
+    --simulation_duration 20.0
     --visualize false
-    --add_payload true
+    --add_payload false
     --payload_type two_steel_balls
     --drop_two_steel_balls false
     --two_steel_balls_drop_time 15.0
@@ -84,23 +91,17 @@ command: >
     --motor_failure_time 15.0
 ```
 
-Everything about *this specific run* that isn't "which trajectory" or "which
-controller" lives here: UAV airframe template, wall-clock sim duration,
-whether to render (`--visualize true` needs the WSLg passthrough from the
-setup guide's Part 1), payload configuration, and motor-failure injection
-timing. Edit in place and `docker compose up` - no rebuild needed, this is
-just a process argv change.
+Airframe, simulated duration, rendering (`--visualize true` needs WSLg),
+payload, and motor-failure timing. Edit it and run again; no rebuild is needed.
 
-**Rule of thumb**: controller → `docker-compose.yml` anchor; trajectory →
-`config.json`; everything else about the run → `docker-compose.yml`
-`command:` block.
+**Rule of thumb**: controller → anchor (plus the ODroid build in HIL);
+trajectory → `config.json`; everything else → `command:`.
 
 ## 2. Tuning controller gains
 
-Each controller has its own gain file under
-`src/flightstack/params/control/`:
+Each controller has its own gain file under `src/flightstack/params/control/`:
 
-| `CONTROLLER_TYPE` | Gain file |
+| Controller | Gain file |
 |---|---|
 | `PID` | `params/control/pid/gains_pid.json` |
 | `MRAC` | `params/control/mrac/gains_mrac.json` |
@@ -108,128 +109,116 @@ Each controller has its own gain file under
 | `FunnelTwoLayerMRAC` | `params/control/funnel_two_layer_mrac/gains_funnel_two_layer_mrac.json` |
 | `HybridTwoLayerMRAC` | `params/control/hybrid_two_layer_mrac/gains_hybrid_two_layer_mrac.json` |
 
-Open the file matching whichever controller is currently selected in
-`docker-compose.yml`'s `x-controller-type`, edit gains, `docker compose up`.
-Each directory also keeps a `.bak` copy of the file as it stood before the
-current round of hand-tuning - worth diffing against if a tuning session
-goes sideways and you want to get back to a known-good baseline.
+Edit the file for the active controller, then run `docker compose up`. The
+gains are read when the flight stack starts. In HIL, edit the ODroid's copy and
+restart the flight stack there; no rebuild is needed.
 
-Two other gain-adjacent files worth knowing about, both under
-`params/control/`:
-- `outer_loop_safety_mechanism.json` - position-loop safety envelope
-  (max thrust, max roll/pitch angle). Not a controller gain, but will clip
-  aggressive commands from a newly-tuned controller before they reach the
-  motor mixer, which can look like a tuning bug if you forget it's there.
-- `differentiator_gains.json` / `low_pass_filter.json` - shared signal
-  conditioning used ahead of the controllers, independent of which
-  controller is selected.
+Two related files in `params/control/`:
+- `outer_loop_safety_mechanism.json`: position-loop safety envelope (maximum
+  thrust, maximum roll/pitch angle). It can clip aggressive commands from a
+  newly tuned controller, which can look like a tuning bug.
+- `differentiator_gains.json` / `low_pass_filter.json`: shared signal
+  conditioning, the same for every controller.
 
 ## 3. Inspecting results
 
-After a run, logs land under `src/flightstack/log/<date>/<Controller>/logs/`
-and `src/simulator/logs/`. Three root-level scripts (run locally, not in a
-container - they're not part of either ROS2 package) consume them:
+After a run, logs land in:
+- `src/flightstack/log/<date>/<Controller>/logs/`: flight stack logs (on the
+  ODroid in HIL; see [HIL logs](HIL_Setup_Guide#44-logs)).
+- `src/simulator/logs/`: simulator `.mat` logs, `sil_bridge_diagnostics.csv`,
+  and `timing/timing_<stamp>.json` (wall time, real-time factor, ms/step, CPU
+  time, peak memory).
+
+Three root-level scripts consume them. They run locally, not in a container:
 
 ```bash
-python plot_logs.py                       # latest flightstack .log -> diagnostic figures
-python plot_logs_sim.py                    # latest sim .mat + flightstack .log, side by side
-python plot_logs_sim.py --no-flightstack   # simulator-only, e.g. to sanity-check trajectory alone
-python log_compare.py                      # overlay multiple controllers (edit CONTROLLERS list in the file)
+python plot_logs.py                        # latest flight stack .log -> diagnostic figures
+python plot_logs_sim.py                    # latest sim .mat + flight stack .log, side by side
+python plot_logs_sim.py --no-flightstack   # simulator-only
+python log_compare.py                      # overlay several controllers (edit CONTROLLERS in the file)
 ```
 
-`plot_logs.py` and `plot_logs_sim.py` figures are controller-type-dependent
-(MRAC-only panels are skipped for a PID log). `log_compare.py` auto-picks the
-latest non-empty log per controller under `src/flightstack/log/*/<Controller>/logs/`,
-or you can pin an explicit file with `"ControllerName=path/to/log.log"` in
-its `CONTROLLERS` list.
+Figures depend on the controller type (for example, MRAC-only panels are skipped for a PID
+log).
 
-## 4. The GA tuner - pure-Python by default, real SIL on request
+## 4. Genetic algorithm tuner
 
-`src/simulator/acsl_pychrono/ga_tuner/` is a genetic-algorithm gain
-optimizer (DEAP or pymoo backend, single- or multi-objective/Pareto) with its
-own config split across `ga_tuner/ga_config/` (`ga_config.py` for
-algorithm/population/generations, `param_config.py` for which gains to tune,
-`mission_config.py` for its own trajectory/duration, `evaluator_config.py`
-for inner/outer/combined fitness and parallel-worker settings). See
-`ga_tuner/README.md` for the full option reference.
+`src/simulator/acsl_pychrono/ga_tuner/` is a genetic-algorithm gain optimizer
+(DEAP or pymoo backend, single- or multi-objective). Its configuration lives in
+`ga_tuner/ga_config/`; see `ga_tuner/README.md` for all options.
 
-**By default it's pure-Python, no SIL.** The tuner's evaluator
-(`ga_tuner/integration/uav_integration.py`) calls the exact same
-`simulateMission()` (`acsl_pychrono/executor/simulate_mission.py`) that the
-plain simulator uses. Normally that function instantiates the GA's candidate
-gains into the *Python* controller reimplementations under
-`acsl_pychrono/control/` (via `instantiateControllerWithGA` →
-`get_controller_classes`) and evaluates entirely in-process - no ROS2, no
-`flightstack`/`simulator` containers. That's why `evaluator_config.py`'s
-`PARALLEL_CONFIG` (`n_workers`, process-vs-thread) works out of the box:
-each worker is just another independent, stateless PyChrono + Python
-controller, so pymoo/DEAP can fan them out with a process pool like any
-CPU-bound optimization loop. Run via `python
-acsl_pychrono/ga_tuner/run_tuner.py`.
+- **Pure Python (default).** Evaluates candidates with the Python controller
+  implementations inside the simulator. It is fast and runs in parallel, but
+  it only validates the Python versions of the controllers.
+- **Against the real C++ flight stack (SIL).** Before each candidate, the
+  flight stack container is restarted with that candidate's gains, and a
+  normal lock-step SIL run scores it. Run it from the workspace root:
 
-**There is now a real, working SIL path** (`ga_tuner/integration/sil/`,
-`ga_tuner/run_tuner_sil.py`), which tunes the *real C++ flightstack*
-controller instead of the Python reimplementation. Earlier this document
-described the existing `UAV_SIL_MODE` code path as a dead end for GA tuning,
-because `FlightStackServiceBridge` only exchanges state and motor commands
-over `/sil/compute_control` - it has no way to push a gain vector into the
-running C++ process. That's still true of the bridge itself, but the missing
-piece has since been built on top of it: **restart-per-candidate**. Before
-every candidate's simulation, `SILUAVModelAdapter.run_simulation()`
-(`ga_tuner/integration/sil/sil_adapter.py`) writes that candidate's gains
-into `gains_pid.json` and restarts the `flightstack` container so the C++
-process reads them fresh at startup
-(`ga_tuner/integration/sil/docker_lifecycle.py:restart_flightstack_with_gains`),
-verifying via the container's `StartedAt` timestamp that a real process
-restart happened (needed because some C++ node state - e.g. the odometry
-zero-offset - only resets on a fresh process). Only then does it hand off to
-the normal `FlightStackServiceBridge` lock-step run.
+  ```bash
+  docker compose run --rm ga_tuner
+  ```
 
-Run it with:
+  Do not run `docker compose up` at the same time; both would fight over the
+  same flight stack container. Current limits: `PID` only, outer-loop evaluator
+  only, serial evaluation only, and much slower per candidate than the pure
+  Python path. Full details:
+  [`GA_TUNER_SIL.md`](https://github.com/andrealaffly/UAV_Sim_PyChrono/blob/main/acsl_pychrono/ga_tuner/GA_TUNER_SIL.md).
+
+Either way, confirm the winning gains with a normal SIL run before trusting
+them.
+
+## 5. MIL runs and batch timing studies
+
+### 5.1 MIL (simulator only, Python controller)
+
 ```bash
-docker compose run --rm ga_tuner
+docker compose run --rm --no-deps -e UAV_SIL_MODE=false simulator python /ros2_ws/src/simulator/main.py \
+  --uav X8 --simulation_duration 20.0 --visualize false --add_payload false \
+  --drop_two_steel_balls false --sequential_drop false --apply_motor_failure false \
+  --trajectory_type piecewise_polynomial_trajectory --trajectory_file stadium.json
 ```
-from the repo root - a dedicated `profiles: ["tools"]` compose service (not
-part of a bare `docker compose up`) that mounts the Docker socket
-(docker-outside-of-docker) so it can restart `flightstack` itself. Don't
-also run a manual `docker compose up` at the same time; both would fight
-over the one shared `flightstack` container.
 
-**Scope limits, as of this writing**: SIL-mode GA tuning only supports
-`controller_type = "PID"`, `evaluator_type = "outer"`, and forces
-`parallel_config["enabled"] = False` - `create_uav_ga_tuner(sil_mode=True)`
-raises if you ask for anything else. It's also inherently slower per
-candidate than the pure-Python path (a container restart + healthcheck
-round-trip on top of the simulation itself), and inherently serial (one
-shared container, no multi-stack isolation - see the full writeup for why).
+Use the same trajectory file as in `config.json` so MIL, SIL and HIL flights
+are comparable.
 
-**For the full architecture, file-by-file breakdown of what's new, and
-step-by-step usage**, see
-[`GA_TUNER_SIL.md`](https://github.com/andrealaffly/UAV_Sim_PyChrono/blob/sil/acsl_pychrono/ga_tuner/GA_TUNER_SIL.md).
+### 5.2 Batch runs and timing summaries
 
-**Bottom line**: for a quick gain-space search, the pure-Python path is still
-the right default - it's fast and trivially parallel, but only validates the
-Python controller reimplementation. Use SIL-mode GA tuning when you need the
-optimizer to score candidates against the actual C++ controller that flies
-the hardware; expect it to be much slower per generation in exchange for that
-fidelity, and either way, confirm the winning gains with a normal `docker
-compose up` SIL run before trusting them.
+The simulator repository includes tools for unattended MIL/SIL/HIL batches.
+Install their host dependencies once:
 
-## 5. Other things worth knowing before your next SIL session
+```bash
+sudo apt install -y python3-numpy python3-scipy python3-matplotlib
+```
 
-- **You've only run single simulations so far** - meaning `docker compose
-  up` / `down` once per scenario. That's the intended per-run mode: nothing
-  here batches multiple SIL runs back-to-back automatically. If you want a
-  sweep across trajectories or controllers, script the sequence yourself
-  (edit `config.json`/anchor, `docker compose up`, wait for healthy +
-  duration, `docker compose down`, repeat) - the containers themselves don't
-  support queuing runs.
-- **`docker compose down` vs `restart`**: `down` tears down containers (but
-  keeps the `flightstack_build`/`flightstack_install` named volumes, so the
-  next `up` is still an incremental recompile, not a full rebuild). Use
-  `docker compose restart flightstack` if you only want to force a
-  recompile/rerun without touching the simulator container.
-- **Controller-switch runs cost more than params-only runs** - see Part 8 of
-  the setup guide. If you're doing a same-controller trajectory or gain
-  sweep, the recompile is a near no-op each time; if you're alternating
-  controllers, budget for the fuller recompile each switch.
+```bash
+cd ~/projects/acsl_sil_ws
+python3 src/simulator/tools/run_batch.py --mode MIL --n 20
+python3 src/simulator/tools/run_batch.py --mode SIL --n 20
+python3 src/simulator/tools/run_batch.py --mode HIL --n 20 --odroid odroid@<ODROID_IP>
+python3 src/simulator/tools/summarize_timing.py runs
+```
+
+- `run_batch.py` retries failed attempts and archives each run in
+  `runs/<MODE>_<CTRL>_<stamp>/`. `--controller <name>` only **labels** the runs;
+  set the controller itself as in section 1.1.
+- HIL batches need key-based ssh access to the ODroid (`ssh-copy-id
+  odroid@<ODROID_IP>`). Check `python3 src/simulator/tools/run_batch.py --help`
+  for the ODroid workspace path the script expects, and adjust it if your
+  ODroid uses `~/acsl_sil_ws`.
+- Leave the PC idle and do not press Ctrl+C during a batch. An interrupted run
+  is recorded as incomplete and excluded.
+- `summarize_timing.py` reads every run folder in `runs/`, so move old runs
+  out first. It needs at least 2 runs per mode for the pairwise statistical
+  tests.
+
+## 6. Good to know
+
+- **`docker compose down` vs `down -v`**: `down` keeps the flight stack's
+  build volumes, so the next start is an incremental recompile; `down -v`
+  forces a full one.
+- **`docker compose restart flightstack`** reruns the flight stack (and its
+  recompile step) without touching the simulator.
+- **Switching controllers costs a fuller recompile**; trajectory and gain
+  changes are nearly free.
+- **One flight stack per domain.** Never have the SIL container and the ODroid
+  advertising `/sil/compute_control` on `ROS_DOMAIN_ID=42` at the same time.
